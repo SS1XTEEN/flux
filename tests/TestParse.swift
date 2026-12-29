@@ -1,0 +1,116 @@
+import Foundation
+
+@main struct Check {
+  static func main() {
+    // 1. 钱包模式完整样本（字段结构与 Sub2API 一致，数值是虚构的）
+    let wallet =
+      #"{"mode":"unrestricted","isValid":true,"planName":"钱包余额","remaining":20.5,"unit":"USD","balance":20.5,"usage":{"today":{"requests":120,"input_tokens":2000000,"output_tokens":80000,"cache_creation_tokens":0,"cache_read_tokens":8000000,"total_tokens":10080000,"cost":5.0,"actual_cost":1.25004},"total":{"requests":500,"input_tokens":5000000,"output_tokens":200000,"cache_creation_tokens":0,"cache_read_tokens":20000000,"total_tokens":25200000,"cost":20.0,"actual_cost":4.5}},"daily_usage":[{"date":"2026-01-02","requests":120,"input_tokens":2000000,"output_tokens":80000,"cache_read_tokens":8000000,"cache_write_tokens":0,"total_tokens":10080000,"cost":5.0,"actual_cost":1.25004}]}"#
+    let p = Direct.parse(Data(wallet.utf8).jsonRoot())
+    precondition(p.balance == "20.50", "余额解析")
+    precondition(p.mode == "unrestricted")
+    guard let t = p.today else { fatalError("today 解析失败") }
+    precondition(
+      t.values == ["120", "10080000", "2000000", "80000", "8000000", "1.2500"],
+      "today 值: \(t.values)")
+    precondition(t.cacheRead == "8000000")
+    precondition(t.cacheHit.contains("80.0"), "命中率: \(t.cacheHit)")
+    precondition(p.total?.values[0] == "500")
+    precondition(p.daily.count == 1 && p.daily[0].0 == "2026-01-02")
+    precondition(
+      p.daily[0].1 == [120, 2_000_000, 80000, 8_000_000, 1.25004], "daily 值: \(p.daily[0].1)")
+    // 2. quota 模式：额度不能冒充钱包余额
+    let quota =
+      #"{"mode":"quota_limited","isValid":true,"status":"active","quota":{"limit":10,"used":2,"remaining":8,"unit":"USD"},"remaining":8,"unit":"USD","usage":{"today":{"requests":5,"input_tokens":100,"output_tokens":50,"cache_read_tokens":0,"cache_creation_tokens":0,"total_tokens":150,"actual_cost":0.2}}}"#
+    let q = Direct.parse(Data(quota.utf8).jsonRoot())
+    precondition(q.balance == nil, "quota 模式不应产生钱包余额")
+    precondition(q.today?.values[0] == "5")
+    // 3. 缺 usage 时保留 daily 等可用部分
+    let partial =
+      #"{"mode":"unrestricted","balance":1.0,"daily_usage":[{"date":"2026-12-25","requests":0,"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0,"total_tokens":0,"cost":0,"actual_cost":0}]}"#
+    let pa = Direct.parse(Data(partial.utf8).jsonRoot())
+    precondition(pa.today == nil && pa.daily.count == 1 && pa.balance == "1.00")
+    // 4. total_tokens 与分量不一致时不整体丢弃，优先平台值
+    let mismatch =
+      #"{"usage":{"today":{"requests":1,"input_tokens":10,"output_tokens":5,"cache_read_tokens":0,"cache_creation_tokens":0,"total_tokens":999,"actual_cost":0.01}}}"#
+    let mm = Direct.parse(Data(mismatch.utf8).jsonRoot())
+    precondition(mm.today?.values[1] == "999")
+    // 5. 旧缓存兼容解码
+    let legacy = #"{"at":1700000000000,"balance":"20.50","values":["0","0","0","0","0","0.0000"]}"#
+    let lr = try! JSONDecoder().decode(Reading.self, from: Data(legacy.utf8))
+    precondition(lr.cacheRead == nil && lr.cacheHit == "缓存命中 —")
+    // 6. 空响应不崩溃
+    let empty = Direct.parse(Data("{}".utf8).jsonRoot())
+    precondition(empty.today == nil && empty.daily.isEmpty)
+    // 7. 字段缺失显示 — 而不是 0
+    let sparse = #"{"usage":{"today":{"requests":3,"actual_cost":0.5}}}"#
+    let sp = Direct.parse(Data(sparse.utf8).jsonRoot())
+    precondition(sp.today?.values[2] == "—" && sp.today?.values[5] == "0.5000")
+    // 8. 时段聚合：从完整历史现算（日期相对今天构造，避免跨日失效）
+    let t1 = Stats.day(-1)
+    let t6 = Stats.day(-6)
+    let mStart = String(Stats.day(0).prefix(8)) + "01"
+    let rows8 = [
+      (t1, [120, 2_000_000, 80000, 8_000_000, 1.25]), (t6, [2, 100, 10, 0, 0.01209]),
+    ]
+    let per8 = Stats.periods(
+      daily: rows8, today: nil,
+      total: Stats.reading([500, 5_000_000, 200000, 20_000_000, 4.5], balance: "—", at: 0))
+    precondition(per8["近7天"]?[0] == 122, "近7天请求: \(String(describing:per8["近7天"]))")
+    precondition(per8["昨日"]?[0] == 120, "昨日请求: \(String(describing:per8["昨日"]))")
+    precondition(per8["累计"]?[0] == 500, "累计读total")
+    let expMonth = rows8.filter { $0.0 >= mStart }.reduce(0.0) { $0 + $1.1[0] }
+    precondition(per8["本月"]?[0] == expMonth, "本月请求: \(String(describing:per8["本月"]))")
+    // 9. 超大/非有限数字不崩溃，显示 —
+    let huge = Direct.parse([
+      "usage": ["today": ["requests": 1e30, "input_tokens": 5.0, "actual_cost": 1.0]]
+    ])
+    precondition(
+      huge.today?.values[0] == "—" && huge.today?.values[2] == "5",
+      "\(String(describing:huge.today))")
+    precondition(
+      Stats.reading([1e30, 1, 2, 3, 0.5], balance: "—", at: 0).values == [
+        "—", "6", "1", "2", "3", "0.5000",
+      ])
+    precondition(intText(.infinity) == "—" && intText(.nan) == "—" && intText(-3.9) == "-3")
+    precondition(Direct.num(["x": NSNumber(value: Double.infinity)], "x") == nil)
+    // 10. 接口地址校验：坏地址返回 nil，不进入请求
+    for bad in [
+      "", "  ", "https://api.example.com:80a", "https://[bad", "ftp://a.example",
+      "https://a.example?x=1", "https://a.example#f", "https://a b.example", "https://",
+    ] {
+      precondition(
+        Direct.normalizeEndpoint(bad) == nil,
+        "应拒绝: \(bad) -> \(String(describing:Direct.normalizeEndpoint(bad)))")
+    }
+    precondition(Direct.normalizeEndpoint(" https://a.example/v1/ ") == "https://a.example/v1")
+    precondition(Direct.normalizeEndpoint("httpbin.org") == "https://httpbin.org")
+    precondition(Direct.normalizeEndpoint("a.example:8443") == "https://a.example:8443")
+    precondition(Direct.shared.request("https://[bad", "/v1/usage", "k") == nil)
+    // 11. 订阅额度不能冒充钱包余额；旧版无 balance 的钱包响应仍取 remaining
+    precondition(
+      Direct.parse([
+        "mode": "unrestricted", "remaining": -1.0, "subscription": ["daily_usage_usd": 1.0],
+      ]).balance == nil)
+    precondition(
+      Direct.parse([
+        "mode": "unrestricted", "remaining": 8.0, "subscription": ["daily_usage_usd": 1.0],
+      ]).balance == nil)
+    precondition(Direct.parse(["mode": "unrestricted", "remaining": 8.0]).balance == "8.00")
+    // 12. 按天历史：缺字段=未知；null 或空数组=确实没有用量
+    precondition(
+      !Direct.parse([:]).hasDaily && Direct.parse(["daily_usage": NSNull()]).hasDaily
+        && Direct.parse(["daily_usage": [[String: Any]]()]).hasDaily)
+    let unknown = Stats.periods(
+      daily: nil, today: Stats.reading([5, 1, 1, 0, 0.2], balance: "—", at: 0), total: nil)
+    precondition(unknown.keys.sorted() == ["今日"], "\(unknown)")
+    precondition(Stats.periods(daily: [], today: nil, total: nil)["近7天"] == [0, 0, 0, 0, 0])
+    // 13. 31 天窗口（含当天），31 日也能覆盖到 1 日
+    precondition(Direct.usagePath.contains("days=31&"))
+    print("all parse tests passed")
+  }
+}
+extension Data {
+  func jsonRoot() -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: self)) as? [String: Any] ?? [:]
+  }
+}

@@ -1,0 +1,14 @@
+.DS_Store
+build/
+
+# 只留在本机：工作文档、备份和凭据
+plans/
+Keys.json
+Sources.json
+Endpoints.json
+Cards.json
+Selection*.json
+*.p12
+*.key
+*.pem
+.env*

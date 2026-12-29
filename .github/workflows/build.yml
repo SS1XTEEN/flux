@@ -1,0 +1,28 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    permissions:
+      contents: write # 仅用于打标签时发布安装包
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 build.py --release
+      - name: 发布
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -q "VERSION, BUILD = '${GITHUB_REF_NAME#v}'" build.py
+          gh release create "$GITHUB_REF_NAME" build/Flux.zip --title "Flux ${GITHUB_REF_NAME#v}" \
+            --notes "下载 Flux.zip，解压后把 Flux 拖进「应用程序」。第一次打开会被系统拦下，允许方法见 [安装说明](https://github.com/SS1XTEEN/flux#安装)。" \
+            --generate-notes
