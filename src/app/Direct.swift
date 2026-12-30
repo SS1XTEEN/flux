@@ -201,11 +201,11 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
     return b
   }
-  // 调用方须先用 normalizeEndpoint 校验 root；这里仍不强制解包，坏地址只返回 nil
-  func request(_ root: String, _ path: String, _ key: String) -> URLRequest? {
+  // 调用方须先用 normalizeEndpoint 校验 root；这里仍不强制解包，坏地址只返回 nil。key 为 nil 时不带授权头（公开接口）
+  func request(_ root: String, _ path: String, _ key: String?) -> URLRequest? {
     guard let url = URL(string: root + path) else { return nil }
     var req = URLRequest(url: url, timeoutInterval: 20)
-    req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+    if let key { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
     req.setValue("Flux/\(Self.version) (macOS)", forHTTPHeaderField: "User-Agent")
     req.setValue("application/json", forHTTPHeaderField: "Accept")
     return req
@@ -230,8 +230,14 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       return
     }
     let root = Self.apiRoot(base)
-    if Self.readDiag(id)?.mode == "balance" {
+    // 之前识别出的站点类型：直接走对应的接口，不再先试 /v1/usage
+    let mode = Self.readDiag(id)?.mode
+    if mode == "balance" {
       fetchBalance(id, gen: gen, key: key, root: root, session: session)
+      return
+    }
+    if mode == "billing" {
+      fetchBilling(id, gen: gen, key: key, root: root, session: session)
       return
     }
     guard let req = self.request(root, Self.usagePath, key) else {
@@ -279,41 +285,128 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
           let o = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
           self.saveBalanceMode(id, o)
         {
-          self.busy.remove(id)
-          session.finishTasksAndInvalidate()
-          self.next[id] = Date().addingTimeInterval(300)
-          Aggregator.rebuild()
-          self.updateStatus()
+          self.finishBalance(id, session)
           return
         }
-        if originalCode != 0 {
-          self.failFetch(
-            id, code: originalCode, data: originalData, error: originalError, session: session)
-        } else {
+        if originalCode == 0 {
           self.failFetch(id, code: code, data: data, error: error, session: session)
+        } else {
+          // 还可能是 New API 一类的站点：它们的余额在 OpenAI 兼容的账单接口里
+          self.fetchBilling(
+            id, gen: gen, key: key, root: root, session: session, originalCode: originalCode,
+            originalData: originalData, originalError: originalError)
         }
       }
     }.resume()
   }
   func saveBalanceMode(_ id: Int, _ o: [String: Any]) -> Bool {
     guard let bal = Self.num(o, "balance"), let used = Self.num(o, "used") else { return false }
-    let at = Date().timeIntervalSince1970 * 1000
-    let bs = Self.money(bal)
-    let usedStr = String(format: "%.4f", used)
-    let miss = Array(repeating: "—", count: 5)
-    Store.write(
-      Reading(at: at, balance: bs, values: miss + ["—"]), Store.directPrefix(id) + ".json")
-    Store.write(
-      Reading(at: at, balance: bs, values: miss + [usedStr]), Store.directPrefix(id) + "Total.json")
-    Store.write(PeriodStats(at: at, values: [:]), Store.directPrefix(id) + "Periods.json")
     let top = Self.num(o, "total").map { Self.money($0) } ?? "—"
+    saveBalanceOnly(
+      id, balance: Self.money(bal), used: used, mode: "balance", fields: ["balance", "used"],
+      detail: "同步成功（余额模式：该站仅提供余额与累计消费；累计充值 $\(top)，累计消费 $\(Self.cost(used))）")
+    return true
+  }
+  // 只有余额和累计消费的站点落盘：没有分时数据，时段留空，不拿 0 充数
+  func saveBalanceOnly(
+    _ id: Int, balance: String, used: Double, mode: String, fields: [String], detail: String
+  ) {
+    let at = Date().timeIntervalSince1970 * 1000
+    let miss = Array(repeating: "—", count: 5)
+    let prefix = Store.directPrefix(id)
+    Store.write(Reading(at: at, balance: balance, values: miss + ["—"]), prefix + ".json")
+    Store.write(
+      Reading(at: at, balance: balance, values: miss + [Self.cost(used)]), prefix + "Total.json")
+    Store.write(PeriodStats(at: at, values: [:]), prefix + "Periods.json")
     Self.writeDiag(
       id,
       Diag(
-        at: Date().timeIntervalSince1970, stage: "ok", http: 200,
-        detail: "同步成功（余额模式：该站仅提供余额与累计消费；累计充值 $\(top)，累计消费 $\(usedStr)）", mode: "balance",
-        fields: ["balance", "used"]))
-    return true
+        at: at / 1000, stage: "ok", http: 200, detail: detail, mode: mode, fields: fields))
+  }
+  func finishBalance(_ id: Int, _ session: URLSession) {
+    busy.remove(id)
+    session.finishTasksAndInvalidate()
+    next[id] = Date().addingTimeInterval(300)
+    Aggregator.rebuild()
+    updateStatus()
+  }
+  // 请求一个接口，回到主线程后若这次同步已被作废就丢弃，否则交给 then
+  func call(
+    _ id: Int, _ gen: Int, _ session: URLSession, _ req: URLRequest?,
+    then: @escaping (Int, Data?, Error?) -> Void
+  ) {
+    guard let req else {
+      failConfig(id, session: session)
+      return
+    }
+    session.dataTask(with: req) { data, response, error in
+      DispatchQueue.main.async {
+        guard self.current(id, gen) else {
+          session.finishTasksAndInvalidate()
+          return
+        }
+        then((response as? HTTPURLResponse)?.statusCode ?? 0, data, error)
+      }
+    }.resume()
+  }
+  // New API、One API、One Hub、Done Hub 及其分支：用 OpenAI 兼容的账单接口取余额和累计消费。
+  // 金额单位以 /api/status 为准（公开接口，不带密钥）。originalCode 不为 0 说明是前面的探测一路失败过来的
+  func fetchBilling(
+    _ id: Int, gen: Int, key: String, root: String, session: URLSession, originalCode: Int = 0,
+    originalData: Data? = nil, originalError: Error? = nil
+  ) {
+    // 404/400 说明站点没有这类接口，报最先那个错；密钥被拒绝、限流、网络错误则直接报，不被 404 盖住
+    func miss(_ code: Int, _ data: Data?, _ error: Error?) {
+      if originalCode != 0, code == 404 || code == 400 {
+        failFetch(
+          id, code: originalCode, data: originalData, error: originalError, session: session)
+      } else {
+        failFetch(id, code: code, data: data, error: error, session: session)
+      }
+    }
+    func bad(_ why: String) { failParse(id, why, session: session) }
+    func get(_ path: String, _ then: @escaping (Data) -> Void) {
+      call(id, gen, session, request(root, path, key)) { code, data, error in
+        guard code == 200, let data else { return miss(code, data, error) }
+        then(data)
+      }
+    }
+    get("/v1/dashboard/billing/subscription") { sub in
+      guard let limit = Self.num(Self.object(sub), "hard_limit_usd") else {
+        return bad("响应中没有额度字段 hard_limit_usd，已保留上次数据")
+      }
+      get("/v1/dashboard/billing/usage") { use in
+        guard let usage = Self.num(Self.object(use), "total_usage") else {
+          return bad("响应中没有累计消费字段 total_usage，已保留上次数据")
+        }
+        // 单位查不到就算失败，不能猜成美元
+        self.call(id, gen, session, self.request(root, "/api/status", nil)) { code, data, error in
+          guard code != 0 else { return miss(code, data, error) }
+          guard code == 200, let data, let divisor = Self.billingDivisor(Self.object(data)) else {
+            return bad("查不到金额单位（/api/status），不敢按美元计算，已保留上次数据")
+          }
+          let v = Self.billing(limit: limit, usage: usage, divisor: divisor)
+          self.saveBalanceOnly(
+            id, balance: v.balance.map { Self.money($0) } ?? "—", used: v.used, mode: "billing",
+            fields: v.balance == nil ? ["used"] : ["balance", "used"],
+            detail: "同步成功（账单模式：该站仅提供这个密钥的余额与累计消费"
+              + (v.balance == nil ? "；密钥不限额，余额显示 —" : "") + "）")
+          self.finishBalance(id, session)
+        }
+      }
+    }
+  }
+  // HTTP 200 但内容不是想要的：算失败，保留上次数据
+  func failParse(_ id: Int, _ detail: String, session: URLSession) {
+    busy.remove(id)
+    session.finishTasksAndInvalidate()
+    next[id] = Date().addingTimeInterval(300)
+    Self.writeDiag(
+      id,
+      Diag(
+        at: Date().timeIntervalSince1970, stage: "parse", http: 200, detail: detail, mode: nil,
+        fields: nil))
+    updateStatus()
   }
   // 接口地址无法组成合法 URL：给出诊断并停在这里，不崩溃
   func failConfig(_ id: Int, session: URLSession) {

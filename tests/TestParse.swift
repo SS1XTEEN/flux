@@ -106,6 +106,36 @@ import Foundation
     precondition(Stats.periods(daily: [], today: nil, total: nil)["近7天"] == [0, 0, 0, 0, 0])
     // 13. 31 天窗口（含当天），31 日也能覆盖到 1 日
     precondition(Direct.usagePath.contains("days=31&"))
+    // 14. New API 一类站点的金额单位：查不到就是 nil，不能猜成美元
+    func unit(_ json: String) -> Double? { Direct.billingDivisor(Data(json.utf8).jsonRoot()) }
+    precondition(unit(#"{"data":{"quota_display_type":"USD","quota_per_unit":500000}}"#) == 1)
+    precondition(unit(#"{"data":{"quota_display_type":"CNY","usd_exchange_rate":7.2}}"#) == 7.2)
+    precondition(
+      unit(#"{"data":{"quota_display_type":"TOKENS","quota_per_unit":500000}}"#) == 500000)
+    precondition(unit(#"{"data":{"display_in_currency":false,"quota_per_unit":500000}}"#) == 500000)
+    precondition(unit(#"{"data":{"display_in_currency":true}}"#) == 1)
+    // 有类型却缺汇率、没有任何单位字段、没有 data：都查不到
+    for bad in [
+      #"{"data":{"quota_display_type":"CNY"}}"#,
+      #"{"data":{"quota_display_type":"TOKENS","quota_per_unit":0}}"#,
+      #"{"data":{"quota_per_unit":500000}}"#, #"{"success":false}"#, "{}",
+    ] { precondition(unit(bad) == nil, bad) }
+    // 15. 账单换算：余额 = 上限 − 已用；上限恰为 1 亿是不限额的密钥，余额为 nil，累计消费仍有效
+    let usd = Direct.billing(limit: 50, usage: 1000, divisor: 1)
+    precondition(usd.balance == 40 && usd.used == 10)
+    let cny = Direct.billing(limit: 400, usage: 8000, divisor: 8)
+    precondition(cny.balance == 40 && cny.used == 10)
+    let unlimited = Direct.billing(limit: 100_000_000, usage: 1000, divisor: 1)
+    precondition(unlimited.balance == nil && unlimited.used == 10)
+    // 按 TOKENS 计的真实额度可以比 1 亿大，不是不限额；换算前恰为 1 亿才是不限额
+    let big = Direct.billing(limit: 125_000_000, usage: 500_000_000, divisor: 500_000)
+    precondition(big.balance == 240 && big.used == 10, "\(big)")
+    precondition(Direct.billing(limit: 100_000_000, usage: 0, divisor: 500_000).balance == nil)
+    // 16. 公开接口不带授权头，其余带
+    let open = Direct.shared.request("https://a.example", "/api/status", nil)
+    precondition(open?.value(forHTTPHeaderField: "Authorization") == nil)
+    let closed = Direct.shared.request("https://a.example", "/x", "k")
+    precondition(closed?.value(forHTTPHeaderField: "Authorization") == "Bearer k")
     print("all parse tests passed")
   }
 }

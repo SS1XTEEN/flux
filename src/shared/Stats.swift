@@ -90,8 +90,11 @@ enum Stats {
     let perFile =
       scope == "总计" ? "Slot\(slot)Periods.json" : Store.directPrefix(keys[0].id) + "Periods.json"
     if let agg = Store.read(PeriodStats.self, perFile) {
-      // 该数据源只提供部分统计（只有余额和累计消费）：这些时段没有分时数据，不拿 0 充数
-      if agg.values.isEmpty { return (blank(liveBal, at: agg.at), "仅余额") }
+      // 该数据源只提供部分统计（只有余额和累计消费）：这些时段没有分时数据，不拿 0 充数。
+      // 余额也是 —（如不限额的密钥）时，只剩累计消费
+      if agg.values.isEmpty {
+        return (blank(liveBal, at: agg.at), liveBal == "—" ? "仅累计" : "仅余额")
+      }
       // 隔日的「今日/昨日」等已不是当前窗口：显示 — 并标明上次同步时间
       guard usable(period, computedOn: agg.date) else {
         return (blank(liveBal, at: agg.at), stamp(agg.date))

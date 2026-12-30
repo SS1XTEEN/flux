@@ -11,6 +11,10 @@ extension Direct {
     var hasDaily: Bool  // false=响应没给 daily_usage（未知）；true 且 daily 为空=确实没有用量
   }
   static func money(_ v: Double) -> String { abs(v) < 0.005 ? "0.00" : String(format: "%.2f", v) }
+  static func cost(_ v: Double) -> String { String(format: "%.4f", v) }
+  static func object(_ data: Data) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+  }
   static func num(_ d: [String: Any], _ names: String...) -> Double? {
     for n in names {
       if let x = d[n] {
@@ -79,5 +83,28 @@ extension Direct {
     return Parsed(
       mode: mode, balance: balance.map { money($0) }, today: today, total: total, daily: daily,
       hasDaily: hasDaily)
+  }
+  // New API 一类站点的金额单位：换成美元要除以的数。字段名带 usd 的金额也不一定是美元，要看 /api/status：
+  // quota_display_type 为 CNY 除以汇率，TOKENS 除以每美元的额度数，其他值就是美元；
+  // One API 系没有这个字段，看 display_in_currency，false 除以每美元的额度数。查不到返回 nil，不能猜成美元
+  static func billingDivisor(_ status: [String: Any]) -> Double? {
+    guard let d = status["data"] as? [String: Any] else { return nil }
+    func positive(_ k: String) -> Double? { num(d, k).flatMap { $0 > 0 ? $0 : nil } }
+    if let type = d["quota_display_type"] as? String {
+      return type == "CNY"
+        ? positive("usd_exchange_rate") : type == "TOKENS" ? positive("quota_per_unit") : 1
+    }
+    if let inCurrency = d["display_in_currency"] as? Bool {
+      return inCurrency ? 1 : positive("quota_per_unit")
+    }
+    return nil
+  }
+  // 账单接口的两个数换算成余额和累计消费（美元）。limit 是额度上限（剩余 + 已用），usage 是已用的 100 倍，两者同一单位。
+  // 不限额的密钥，上限固定返回 1 亿，这不是余额，余额为 nil。必须在换算前用「等于」判断：按 TOKENS 计的真实额度可能更大
+  static func billing(limit: Double, usage: Double, divisor: Double) -> (
+    balance: Double?, used: Double
+  ) {
+    let used = usage / 100
+    return (limit == 100_000_000 ? nil : (limit - used) / divisor, used / divisor)
   }
 }

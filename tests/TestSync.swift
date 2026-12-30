@@ -15,8 +15,47 @@ import Network
       "daily_usage":[{"date":"\(day)","requests":\(n),"actual_cost":0.5}]}
       """
   }
+  // New API 一类站点：用路径前缀选场景（/api/status 不带密钥，没法用密钥区分）；有效的密钥是 new。
+  // 各场景的额度都折合 50 美元、已用 10 美元，所以换算后余额都是 40
+  static func newapi(_ path: String, _ key: String) -> (Int, String, Double)? {
+    let scenes = ["usd", "cny", "tokens", "oneapi", "nolimit", "error", "nounit"]
+    guard let scene = scenes.first(where: { path.hasPrefix("/\($0)/") }) else { return nil }
+    let sub = String(path.dropFirst(scene.count + 1))
+    if sub.hasPrefix("/v1/usage") || sub.hasPrefix("/v1/user/balance") { return (404, "{}", 0) }
+    if sub == "/api/status" {
+      switch scene {
+      case "cny":
+        return (
+          200,
+          #"{"success":true,"data":{"quota_display_type":"CNY","usd_exchange_rate":8,"quota_per_unit":500000}}"#,
+          0
+        )
+      case "tokens":
+        return (200, #"{"data":{"quota_display_type":"TOKENS","quota_per_unit":500000}}"#, 0)
+      case "oneapi":
+        return (200, #"{"data":{"display_in_currency":false,"quota_per_unit":500000}}"#, 0)
+      case "nounit": return (200, #"{"success":false,"message":"x"}"#, 0)
+      default: return (200, #"{"data":{"quota_display_type":"USD","quota_per_unit":500000}}"#, 0)
+      }
+    }
+    guard key == "new" else { return (401, #"{"error":{"message":"无效的令牌"}}"#, 0) }
+    let (limit, usage) =
+      scene == "cny"
+      ? ("400", "8000")
+      : scene == "tokens" || scene == "oneapi"
+        ? ("25000000", "500000000") : scene == "nolimit" ? ("100000000", "1000") : ("50", "1000")
+    if sub.hasPrefix("/v1/dashboard/billing/subscription") {
+      if scene == "error" { return (200, #"{"error":{"message":"x"}}"#, 0) }
+      return (200, #"{"object":"billing_subscription","hard_limit_usd":\#(limit)}"#, 0)
+    }
+    if sub.hasPrefix("/v1/dashboard/billing/usage") {
+      return (200, #"{"object":"list","total_usage":\#(usage)}"#, 0)
+    }
+    return (404, "{}", 0)
+  }
   // 用密钥决定假站点的行为：状态码、响应体、延迟
   static func answer(_ path: String, _ key: String) -> (Int, String, Double) {
+    if let r = newapi(path, key) { return r }
     if path.contains("/user/balance") {
       return key == "balance-only" ? (200, #"{"balance":12.5,"used":3.0}"#, 0) : (404, "{}", 0)
     }
@@ -144,6 +183,54 @@ import Network
     sync.forcePoll()
     wait { hits.count > asked }
     check("只有余额的站点：记住类型，不再先问 /v1/usage", hits.last?.contains("/v1/user/balance") == true)
+
+    // New API、One API 一类站点：余额和累计消费来自账单接口
+    func scene(_ name: String, _ key: String = "new") {
+      Store.setEndpoint(1, root + "/" + name)
+      use(key)
+    }
+    scene("usd")
+    check(
+      "账单站（美元）：余额和累计消费正确，标「仅余额」",
+      stage() == "ok" && Direct.readDiag(1)?.mode == "billing" && card("今日").0?.balance == "40.00"
+        && card("累计").0?.values[5] == "10.0000" && card("近7天").1 == "仅余额")
+    check(
+      "账单站：/api/status 不带密钥，账单接口带",
+      hits.contains(" /usd/api/status")
+        && !hits.contains { $0.hasSuffix("/api/status") && !$0.hasPrefix(" ") }
+        && hits.contains("new /usd/v1/dashboard/billing/subscription"))
+    for name in ["cny", "tokens", "oneapi"] {
+      scene(name)
+      check(
+        "账单站（\(name)）：换算成美元",
+        stage() == "ok" && card("今日").0?.balance == "40.00"
+          && card("累计").0?.values[5] == "10.0000")
+    }
+    scene("nolimit")
+    check(
+      "不限额的密钥：余额 —，累计正确，标「仅累计」",
+      stage() == "ok" && card("今日").0?.balance == "—" && card("累计").0?.values[5] == "10.0000"
+        && card("近7天").1 == "仅累计")
+    scene("usd")
+    for name in ["error", "nounit"] {
+      scene(name)
+      check(
+        "账单站（\(name)）：同步失败，旧数据保留",
+        stage() == "parse" && card("今日").0?.balance == "40.00"
+          && card("累计").0?.values[5] == "10.0000")
+      scene("usd")
+    }
+    scene("usd", "bad")
+    check(
+      "账单站密钥错误：提示密钥被拒绝，不被前面的 404 盖住",
+      stage() == "auth" && sync.status.title == "A：密钥被拒绝" && card("今日").0?.balance == "40.00")
+    scene("usd")
+    let known = hits.count
+    sync.forcePoll()
+    wait { hits.count >= known + 3 && !sync.busy.contains(1) }
+    check(
+      "账单站：记住类型，第二次同步不再请求 /v1/usage",
+      hits.count == known + 3 && hits[known...].allSatisfy { !$0.contains("/v1/usage") })
     print("all sync tests passed")
   }
 }

@@ -8,7 +8,7 @@
 <sub>AI relay usage and balance on your Mac desktop</sub>
 
 [![下载](https://img.shields.io/badge/下载-macOS_14+-4597f6?style=flat-square&labelColor=2a3140)](https://github.com/SS1XTEEN/flux/releases/latest)
-[![支持](https://img.shields.io/badge/支持-Sub2API-a1cafa?style=flat-square&labelColor=2a3140)](#支持的中转站)
+[![支持](https://img.shields.io/badge/支持-Sub2API_·_New_API_·_One_API-a1cafa?style=flat-square&labelColor=2a3140)](#支持的中转站)
 [![许可证](https://img.shields.io/badge/许可证-MIT-ae91df?style=flat-square&labelColor=2a3140)](LICENSE)
 
 <a href="#安装">
@@ -41,15 +41,20 @@
 
 ## 支持的中转站
 
-目前主要支持用 **[Sub2API](https://github.com/Wei-Shaw/sub2api)** 搭建的中转站。
+支持 **[Sub2API](https://github.com/Wei-Shaw/sub2api)**，以及 **New API、One API** 和它们的分支（One Hub、Done Hub 等）。
 
 | 中转站 | 能看到 | 使用的接口 |
 | --- | --- | --- |
 | Sub2API | 全部数据 | `/v1/usage` |
 | 只提供余额接口的站点 | 余额和累计消费 | `/v1/user/balance` |
-| New API、One API 等其他系统 | 暂不支持 | |
+| New API、One API、One Hub、Done Hub 及其分支 | 余额和累计消费 | `/v1/dashboard/billing/*`、`/api/status` |
 
 不确定自己的站用的是哪种，直接添加就行。Flux 会自动识别，识别不了时，设置里会写明原因。想要支持更多系统，欢迎[提 issue](https://github.com/SS1XTEEN/flux/issues)。
+
+New API 一类的站点，用 `sk-` 密钥查不到今日、昨日等分时数据，这些时段显示「—」，卡片右下角标「仅余额」。另外要知道：
+
+- 余额是**这个密钥的剩余额度**，不一定是账户余额。密钥不限额时，余额显示「—」，卡片标「仅累计」。
+- 建议这类站点每张卡片只放一个密钥。有的站返回的是整个账户的数字，多个密钥会重复相加。
 
 ## 隐私
 
