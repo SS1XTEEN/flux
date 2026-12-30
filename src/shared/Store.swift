@@ -11,6 +11,8 @@ struct KeySource: Codable, Equatable {
 
 // 本机数据目录的读写
 enum Store {
+  // 卡片数量上限。设置页、合计、链接处理都用它，小组件也按这个数声明
+  static let maxCards = 8
   static var realHome: String {
     if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir { return String(cString: dir) }
     return NSHomeDirectory()
@@ -83,6 +85,34 @@ enum Store {
     var c = cards
     c[i] = n
     write(c, "Cards.json")
+  }
+  // 存在的卡片：有名字，或有 API，或有接口地址，不另存清单，老用户的卡片自然保留。一张都没有时显示卡片 1
+  static var slots: [Int] {
+    var s = Set(cards.keys).union(sources.map { $0.slot })
+    s.formUnion(endpoints.filter { !$0.value.isEmpty }.keys)
+    let live = s.filter { (1...maxCards).contains($0) }.sorted()
+    return live.isEmpty ? [1] : live
+  }
+  // 添加一张卡片：取最小的空闲编号，写入默认名字；满了返回 nil。
+  // 一张都没有时卡片 1 只是显示出来的，没有任何记录，要一起写下，否则加了 2 之后 1 就消失了
+  static func addCard() -> Int? {
+    let now = slots
+    guard let n = (1...maxCards).first(where: { !now.contains($0) }) else { return nil }
+    var c = cards
+    for i in now + [n] where c[i] == nil { c[i] = "站点\(i)" }
+    write(c, "Cards.json")
+    return n
+  }
+  // 清掉一张卡片的名字、接口地址、选中项和合计缓存。它的 API 要先用 Direct.removeCard 删掉
+  static func dropCard(_ slot: Int) {
+    var c = cards
+    c[slot] = nil
+    write(c, "Cards.json")
+    var e = endpoints
+    e[slot] = nil
+    write(e, "Endpoints.json")
+    try? FileManager.default.removeItem(at: Selection.file(slot))
+    clearCard(slot)
   }
   // 卡片的接口地址，这张卡里的所有 API 共用
   static var endpoints: [Int: String] { read([Int: String].self, "Endpoints.json") ?? [:] }

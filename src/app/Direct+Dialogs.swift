@@ -3,7 +3,8 @@ import WidgetKit
 
 // 添加密钥、设置接口地址、重命名这几个对话框
 extension Direct: NSTextFieldDelegate, NSWindowDelegate {
-  @objc func setup() { addKey(existing: nil, parent: nil) }
+  // 菜单里的入口加到第一张存在的卡片：卡片 1 可能已被删掉
+  @objc func setup() { addKey(existing: nil, parent: nil, slot: Store.slots[0]) }
   func addKey(existing: Int?, parent: NSWindow?, slot: Int = 1) {
     closeEntry()
     entryID = existing

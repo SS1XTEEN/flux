@@ -9,7 +9,7 @@ import WidgetKit
     Store.folderOverride = tmp
     defer { try? FileManager.default.removeItem(at: tmp) }
     Store.setCardName(2, "站点 %@ B")
-    for i in 1...4 { _ = MeterWidget(i: i).body }
+    for i in 1...Store.maxCards { _ = MeterWidget(i: i).body }
     _ = AllCards().body
     print("all widget tests passed")
   }

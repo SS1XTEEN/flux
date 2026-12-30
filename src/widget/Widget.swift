@@ -34,7 +34,7 @@ struct MeterWidget: Widget {
       Card(
         reading: e.r, slot: i, name: e.name, scope: e.sel.scope, period: e.sel.period,
         source: e.source)
-    }.configurationDisplayName(Text(verbatim: "Flux · " + Store.cardName(i))).description(
+    }.configurationDisplayName(Text(verbatim: "Flux · 卡片 \(i)")).description(
       "显示一个中转站的用量和余额。名称和密钥在 Flux 的设置里管理。"
     ).supportedFamilies([.systemMedium]).contentMarginsDisabled()
   }
@@ -42,11 +42,17 @@ struct MeterWidget: Widget {
 #if !TESTING
   @main
 #endif
+// 固定声明 maxCards 个。系统按版本号缓存小组件列表，运行时增减不可靠，所以不做动态列表。
+// 增减数量时要同步改这里的个数（编号 1 起的 kind 名字不能变，否则桌面上已有的卡片会失效）
 struct AllCards: WidgetBundle {
   var body: some Widget {
     MeterWidget(i: 1)
     MeterWidget(i: 2)
     MeterWidget(i: 3)
     MeterWidget(i: 4)
+    MeterWidget(i: 5)
+    MeterWidget(i: 6)
+    MeterWidget(i: 7)
+    MeterWidget(i: 8)
   }
 }

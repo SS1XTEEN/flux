@@ -108,7 +108,8 @@ class Actions: NSObject, NSApplicationDelegate, NSWindowDelegate {
       }
       guard u.host == "change" else { continue }
       let parts = u.pathComponents
-      guard parts.count == 3, let i = Int(parts[1]), (1...4).contains(i) else { continue }
+      guard parts.count == 3, let i = Int(parts[1]), (1...Store.maxCards).contains(i)
+      else { continue }
       var c = Selection.load(i)
       let field = parts[2]
       guard ["period", "scope"].contains(field) else { continue }

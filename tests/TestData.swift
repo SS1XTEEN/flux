@@ -301,6 +301,89 @@ import Foundation
       d.removeSource(1)
       precondition(!d.current(1, g3), "删除后旧请求应作废")
     }
+    fresh("老数据：只列出有名字、API 或地址的卡片") {
+      precondition(Store.slots == [1], "什么都没有时显示卡片 1")
+      Store.write([src(1, "A"), src(2, "B", slot: 2)], "Sources.json")
+      Store.setCardName(1, "甲")
+      Store.setCardName(2, "乙")
+      precondition(Store.slots == [1, 2], "\(Store.slots)")
+      Store.setEndpoint(4, "https://d.example")
+      precondition(Store.slots == [1, 2, 4], "只有接口地址的卡片也算")
+      Store.setEndpoint(4, "")
+      precondition(Store.slots == [1, 2], "清空地址后不再算")
+    }
+    fresh("添加卡片：填补空缺编号，满上限后不能再加") {
+      Store.write([src(1, "A"), src(3, "C", slot: 3)], "Sources.json")
+      precondition(Store.addCard() == 2 && Store.slots == [1, 2, 3], "\(Store.slots)")
+      precondition(Store.cardName(2) == "站点2")
+      while Store.slots.count < Store.maxCards { precondition(Store.addCard() != nil) }
+      precondition(Store.slots == Array(1...Store.maxCards))
+      precondition(Store.addCard() == nil && Store.slots.count == Store.maxCards)
+    }
+    fresh("什么都没有时添加：卡片 1 不会消失") {
+      precondition(Store.addCard() == 2 && Store.slots == [1, 2], "\(Store.slots)")
+    }
+    // 两张卡片，卡片 2 有 API、密钥、名字、地址、选中项和用量
+    func twoCards() {
+      let a = src(1, "A")
+      let b = src(2, "B", slot: 2)
+      Store.write([a, b], "Sources.json")
+      Direct.saveKey(1, "k1")
+      Direct.saveKey(2, "k2")
+      Store.setCardName(1, "甲")
+      Store.setCardName(2, "乙")
+      Store.setEndpoint(1, "https://a.example")
+      Store.setEndpoint(2, "https://b.example")
+      sync(a, usage(5, 0.5))
+      sync(b, usage(6, 0.25))
+      var c = Selection()
+      c.scope = "B"
+      Selection.save(2, c)
+      c.scope = "总计"
+      c.period = "近7天"
+      Selection.save(1, c)
+    }
+    fresh("删除卡片：它的一切都没了，其他卡片不受影响") {
+      twoCards()
+      Direct.shared.removeCard(2)
+      precondition(Store.slots == [1], "\(Store.slots)")
+      precondition(Store.keys == [1: "k1"], "\(Store.keys)")
+      precondition(Store.cards == [1: "甲"], "\(Store.cards)")
+      precondition(Store.endpoints == [1: "https://a.example"], "\(Store.endpoints)")
+      precondition(!FileManager.default.fileExists(atPath: Selection.file(2).path))
+      precondition(files("usage/cards") == ["Slot1.json", "Slot1Periods.json", "Slot1Total.json"])
+      precondition(
+        files("usage/keys") == [
+          "Direct.json", "DirectDiag.json", "DirectPeriods.json", "DirectTotal.json",
+        ], "\(files("usage/keys"))")
+      precondition(Selection.load(1).period == "近7天")
+      precondition(Stats.result(slot: 1, scope: "总计", period: "今日").0!.values[0] == "5")
+    }
+    fresh("删除后再添加同编号的卡片：没有旧数据") {
+      twoCards()
+      Direct.shared.removeCard(2)
+      precondition(Store.addCard() == 2)
+      precondition(Store.cardName(2) == "站点2" && Store.endpoint(2) == nil)
+      precondition(Selection.load(2).scope == "总计")
+      precondition(Stats.result(slot: 2, scope: "总计", period: "今日").1 == "闲置备用")
+      Store.write(Store.sources + [src(3, "C", slot: 2)], "Sources.json")
+      Aggregator.rebuild()
+      for p in Stats.periods {
+        precondition(Stats.result(slot: 2, scope: "总计", period: p).0 == nil, "\(p) 冒出了旧数据")
+      }
+    }
+    fresh("后几张卡片（5 到上限）也能合计") {
+      let all = (5...Store.maxCards).map { src($0, "S\($0)", slot: $0) }
+      Store.write(all, "Sources.json")
+      for s in all { sync(s, usage(s.id, 0.5)) }
+      precondition(Store.slots == Array(5...Store.maxCards), "\(Store.slots)")
+      for s in all {
+        let r = Stats.result(slot: s.slot, scope: "总计", period: "今日").0!
+        precondition(r.values[0] == String(s.slot), "\(s.slot) \(r.values)")
+        precondition(r.values[5] == "0.5000", "\(s.slot) \(r.values)")
+        precondition(Stats.result(slot: s.slot, scope: "总计", period: "累计").0!.values[0] == "500")
+      }
+    }
     print("all data tests passed")
   }
 }

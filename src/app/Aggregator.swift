@@ -30,7 +30,7 @@ enum Aggregator {
   static func rebuild() {
     let all = Store.sources
     let cal = Calendar.current
-    for slot in 1...4 {
+    for slot in 1...Store.maxCards {
       let src = all.filter { $0.slot == slot }
       if src.isEmpty { continue }
       let live = src.compactMap { Store.read(Reading.self, Store.directPrefix($0.id) + ".json") }

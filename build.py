@@ -18,7 +18,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-VERSION, BUILD = '5.5', '53'
+# 对外版本号，只在发布时改，平时提交不动它
+VERSION = '0.1.0'
+# 系统靠它判断小组件有没有更新，所以每次构建都要比上一次大，不能手写。主程序和小组件用同一个值
+BUILD = time.strftime('%Y%m%d.%H%M%S', time.gmtime())
 
 ROOT = Path(__file__).resolve().parent
 RES = ROOT / 'resources'

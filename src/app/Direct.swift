@@ -81,7 +81,7 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     guard !new.isEmpty, !new.contains("/"), !new.contains("@"), new != src.site,
       !Store.sources.contains(where: { $0.site == new })
     else { return }
-    for i in 1...4 {
+    for i in 1...Store.maxCards {
       if var c = try? JSONDecoder().decode(
         Selection.self, from: Data(contentsOf: Selection.file(i))), c.scope == src.site
       {
@@ -115,6 +115,14 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       Aggregator.rebuild()
     }
     updateStatus()
+  }
+  // 删除整张卡片：先逐个删它的 API（作废进行中的请求，清密钥和数据），再清名字、地址和选中项
+  func removeCard(_ slot: Int) {
+    for s in Store.sources(slot: slot) { removeSource(s.id) }
+    Store.dropCard(slot)
+    Aggregator.rebuild()
+    updateStatus()
+    NotificationCenter.default.post(name: .fluxSettingsChanged, object: nil)
   }
   @objc func poll() {
     for s in Store.sources {
