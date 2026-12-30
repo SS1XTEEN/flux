@@ -115,6 +115,12 @@ struct SettingsView: View {
                       Button("重命名") {
                         Direct.shared.renameSource(s.id, parent: actions.settingsWindow)
                       }
+                      // New API 一类站点可以另外授权，看整个账户的每日用量
+                      if s.user != nil || m.diags[s.id]?.mode == "billing" {
+                        Button("查看每日用量…") {
+                          Direct.shared.authorize(s.id, parent: actions.settingsWindow)
+                        }
+                      }
                       Button("重新输入 API") {
                         Direct.shared.addKey(
                           existing: s.id, parent: actions.settingsWindow, slot: i)

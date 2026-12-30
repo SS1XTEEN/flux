@@ -84,6 +84,21 @@ extension Direct {
       mode: mode, balance: balance.map { money($0) }, today: today, total: total, daily: daily,
       hasDaily: hasDaily)
   }
+  // 账户模式的用量行（按小时、按模型）按本地时区归到天，每天 [请求, 总 Token, 0, 0, 消费]。
+  // Token 只有总数，暂放在「输入」位，由调用方在求出各时段后挪到 PeriodStats.tokens
+  static func dailyRows(_ rows: [[String: Any]], perUnit: Double) -> [(String, [Double])] {
+    var byDay = [String: [Double]]()
+    for r in rows {
+      guard let t = num(r, "created_at") else { continue }
+      let day = Stats.dayText(Date(timeIntervalSince1970: t))
+      var a = byDay[day] ?? [0, 0, 0, 0, 0]
+      a[0] += num(r, "count") ?? 0
+      a[1] += num(r, "token_used") ?? 0
+      a[4] += (num(r, "quota") ?? 0) / perUnit
+      byDay[day] = a
+    }
+    return byDay.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+  }
   // New API 一类站点的金额单位：换成美元要除以的数。字段名带 usd 的金额也不一定是美元，要看 /api/status：
   // quota_display_type 为 CNY 除以汇率，TOKENS 除以每美元的额度数，其他值就是美元；
   // One API 系没有这个字段，看 display_in_currency，false 除以每美元的额度数。查不到返回 nil，不能猜成美元

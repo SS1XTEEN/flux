@@ -19,7 +19,8 @@ enum Aggregator {
       if bal == "—" { bal = r.balance }
     }
     if has[0] { out[0] = intText(sum[0]) }
-    if has[2] || has[3] || has[4] { out[1] = intText(sum[2] + sum[3] + sum[4]) }
+    // 总 Token 直接累加各 API 的总数：有的站只有总数，分项是 —，不能靠分项相加
+    if has[1] { out[1] = intText(sum[1]) }
     for i in 2...4 where has[i] { out[i] = intText(sum[i]) }
     if has[5] { out[5] = String(format: "%.4f", sum[5]) }
     // 合计的时间取最旧的一次同步，不能用当前时间把旧数据标成新的
@@ -48,18 +49,24 @@ enum Aggregator {
         let use = stats.filter { Stats.dayText($0.date) == last }
         var per = [String: [Double]]()
         var n = [String: Int]()
+        var tok = [String: Double]()  // 各时段的总 Token
+        var only = Set<String>()  // 有 API 只提供总数的时段：合计也只能给总数，分项不可知
         for m in use {
           for (k, a) in m.values where a.count == 5 {
             var cur = per[k] ?? [Double](repeating: 0, count: 5)
             for i in 0..<5 { cur[i] += a[i] }
             per[k] = cur
             n[k, default: 0] += 1
+            tok[k, default: 0] += m.tokens?[k] ?? (a[1] + a[2] + a[3])
+            if m.tokens?[k] != nil { only.insert(k) }
           }
         }
         Store.write(
           PeriodStats(
             at: use.map { $0.at }.min()!, values: per,
-            partial: n.filter { $0.value < src.count }.map { $0.key }), "Slot\(slot)Periods.json")
+            partial: n.filter { $0.value < src.count }.map { $0.key },
+            tokens: only.isEmpty ? nil : tok.filter { only.contains($0.key) }),
+          "Slot\(slot)Periods.json")
       }
     }
     WidgetCenter.shared.reloadAllTimelines()

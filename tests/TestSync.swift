@@ -4,6 +4,7 @@ import Network
 // 端到端：在本机开一个假中转站，走完整的「请求 → 解析 → 落盘 → 卡片取数」。不访问外网，数据写在临时目录
 @main struct SyncCheck {
   static var hits = [String]()
+  static var users = [String]()  // 与 hits 一一对应：每个请求带的 New-Api-User，没带是空串
   static let queue = DispatchQueue(label: "fake-relay")
 
   static func usage(_ n: Int) -> String {
@@ -53,9 +54,58 @@ import Network
     }
     return (404, "{}", 0)
   }
+  // 用量行的时间：从 31 天窗口起点起，每小时一行，到测试开始时为止。启动后固定不变，假站点和期望值用同一批
+  static let hourlyRows: [Int] = {
+    let cal = Calendar.current
+    let from = cal.startOfDay(for: cal.date(byAdding: .day, value: -30, to: Date())!)
+    return Array(
+      stride(
+        from: Int(from.timeIntervalSince1970), through: Int(Date().timeIntervalSince1970), by: 3600)
+    )
+  }()
+  // 账户模式：令牌 tok 加用户 ID 7 有效。余额 40 美元、已用 10 美元、累计请求 777；
+  // 每个用量行是 1 次请求、5000 额度（0.01 美元）、100 Token。场景用路径前缀选：
+  // acct 正常，acct-old 令牌错误时返回 200 + success:false，acct-off 统计没开，acct-404 没有用量接口
+  static func account(_ path: String, _ key: String, _ user: String) -> (Int, String, Double)? {
+    let scenes = ["acct", "acct-old", "acct-off", "acct-404"]
+    guard let scene = scenes.first(where: { path.hasPrefix("/\($0)/") }) else { return nil }
+    let sub = String(path.dropFirst(scene.count + 1))
+    if sub == "/api/status" {
+      let on = scene == "acct-off" ? "false" : "true"
+      return (
+        200, #"{"success":true,"data":{"quota_per_unit":500000,"enable_data_export":\#(on)}}"#, 0
+      )
+    }
+    guard key == "tok" && user == "7" else {
+      let body = #"{"success":false,"message":"无效的令牌"}"#
+      return scene == "acct-old" ? (200, body, 0) : (401, body, 0)
+    }
+    if sub == "/api/user/self" {
+      return (
+        200,
+        #"{"success":true,"data":{"quota":20000000,"used_quota":5000000,"request_count":777}}"#, 0
+      )
+    }
+    if sub.hasPrefix("/api/data/self"), scene != "acct-404", let (a, b) = span(sub) {
+      let rows = hourlyRows.filter { $0 >= a && $0 <= b }.map {
+        #"{"created_at":\#($0),"model_name":"m","count":1,"quota":5000,"token_used":100}"#
+      }
+      return (200, #"{"success":true,"data":[\#(rows.joined(separator: ","))]}"#, 0)
+    }
+    return (404, "{}", 0)
+  }
+  // 从请求（可带前面的「密钥 」）里取出查询的起止时间
+  static func span(_ request: String) -> (Int, Int)? {
+    let path = request.split(separator: " ").last.map(String.init) ?? ""
+    let q = URLComponents(string: "http://x" + path)?.queryItems ?? []
+    func value(_ n: String) -> Int? { Int(q.first { $0.name == n }?.value ?? "") }
+    guard let a = value("start_timestamp"), let b = value("end_timestamp") else { return nil }
+    return (a, b)
+  }
   // 用密钥决定假站点的行为：状态码、响应体、延迟
-  static func answer(_ path: String, _ key: String) -> (Int, String, Double) {
+  static func answer(_ path: String, _ key: String, _ user: String) -> (Int, String, Double) {
     if let r = newapi(path, key) { return r }
+    if let r = account(path, key, user) { return r }
     if path.contains("/user/balance") {
       return key == "balance-only" ? (200, #"{"balance":12.5,"used":3.0}"#, 0) : (404, "{}", 0)
     }
@@ -86,8 +136,15 @@ import Network
           text.components(separatedBy: "\r\n")
           .first { $0.lowercased().hasPrefix("authorization:") }?
           .components(separatedBy: "Bearer ").last ?? ""
-        DispatchQueue.main.async { hits.append(key + " " + path) }
-        let (code, body, delay) = answer(path, key)
+        let user =
+          text.components(separatedBy: "\r\n")
+          .first { $0.lowercased().hasPrefix("new-api-user:") }?
+          .components(separatedBy: ":").last?.trimmingCharacters(in: .whitespaces) ?? ""
+        DispatchQueue.main.async {
+          hits.append(key + " " + path)
+          users.append(user)
+        }
+        let (code, body, delay) = answer(path, key, user)
         let reply =
           "HTTP/1.1 \(code) X\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
         queue.asyncAfter(deadline: .now() + delay) {
@@ -231,6 +288,73 @@ import Network
     check(
       "账单站：记住类型，第二次同步不再请求 /v1/usage",
       hits.count == known + 3 && hits[known...].allSatisfy { !$0.contains("/v1/usage") })
+
+    // 账户模式：系统访问令牌 tok 加用户 ID 7，看整个账户的余额和各时段用量
+    func account(_ name: String, _ token: String = "tok") {
+      Store.setEndpoint(1, root + "/" + name)
+      sync.replaceKey(1, token, user: 7)
+      wait { stage() != "none" && !sync.busy.contains(1) }
+    }
+    // 期望值按同一批用量行在本地算：每行 1 次请求、100 Token、0.01 美元
+    let days = hourlyRows.map { Stats.dayText(Date(timeIntervalSince1970: TimeInterval($0))) }
+    let today = Stats.day(0)
+    let month = String(today.prefix(8)) + "01"
+    let counts: [(String, Int)] = [
+      ("今日", days.filter { $0 == today }.count), ("昨日", days.filter { $0 == Stats.day(-1) }.count),
+      ("近7天", days.filter { $0 >= Stats.day(-6) && $0 <= today }.count),
+      ("本月", days.filter { $0 >= month && $0 <= today }.count),
+    ]
+    func shows(_ period: String, _ n: Int) -> Bool {
+      guard let v = card(period).0?.values else { return false }
+      return v[0] == String(n) && v[1] == String(100 * n) && Array(v[2...4]) == ["—", "—", "—"]
+        && v[5] == String(format: "%.4f", Double(n) / 100)
+    }
+    account("acct")
+    check(
+      "账户模式：余额和各时段用量正确，Token 只有总数，输入输出缓存为 —",
+      stage() == "ok" && Direct.readDiag(1)?.mode == "account" && card("今日").0?.balance == "40.00"
+        && counts.allSatisfy { shows($0.0, $0.1) }
+        && card("累计").0?.values == ["777", "—", "—", "—", "—", "10.0000"])
+    let status = hits.firstIndex { $0 == " /acct/api/status" }
+    let mine = hits.firstIndex { $0 == "tok /acct/api/user/self" }
+    let data = hits.indices.filter { hits[$0].contains("/acct/api/data/self") }
+    check(
+      "账户模式：令牌和用户 ID 正确，/api/status 不带令牌，不再探测 /v1/",
+      status.map { users[$0] == "" } == true && mine.map { users[$0] == "7" } == true
+        && data.allSatisfy { hits[$0].hasPrefix("tok ") && users[$0] == "7" }
+        && hits.allSatisfy { !$0.hasSuffix("/api/status") || $0.hasPrefix(" ") }
+        && !hits.contains { $0.contains("/acct/v1/") })
+    let spans = data.compactMap { span(hits[$0]) }
+    check(
+      "账户模式：窗口超过 30 天，分两次查，首尾相接",
+      spans.count == 2 && spans[1].0 == spans[0].1 + 1
+        && spans.allSatisfy { $0.1 - $0.0 < 30 * 86400 } && spans[1].1 - spans[0].0 > 30 * 86400)
+    account("acct", "bad")
+    check(
+      "账户模式令牌错误（HTTP 401）：提示密钥被拒绝，旧数据保留",
+      stage() == "auth" && sync.status.title == "A：密钥被拒绝" && card("今日").0?.balance == "40.00"
+        && counts.allSatisfy { shows($0.0, $0.1) })
+    account("acct-old", "bad")
+    check(
+      "账户模式令牌错误（HTTP 200 加 success:false）：同样提示，旧数据保留",
+      stage() == "auth" && sync.status.title == "A：密钥被拒绝" && card("今日").0?.balance == "40.00"
+        && counts.allSatisfy { shows($0.0, $0.1) })
+    for name in ["acct-off", "acct-404"] {
+      account(name)
+      check(
+        "账户模式（\(name)）：余额和累计正常，时段为 —",
+        stage() == "ok" && card("今日").0?.balance == "40.00"
+          && card("累计").0?.values[5] == "10.0000"
+          && card("今日").0?.values == Array(repeating: "—", count: 6)
+          && card("近7天").0?.values == Array(repeating: "—", count: 6) && card("近7天").1 == "仅余额")
+    }
+    Store.setEndpoint(1, root + "/usd")
+    sync.replaceKey(1, "new", user: nil)
+    wait { stage() != "none" && !sync.busy.contains(1) }
+    check(
+      "退回 sk- 密钥：清掉用户 ID，恢复账单站的行为",
+      stage() == "ok" && Direct.readDiag(1)?.mode == "billing" && Store.sources[0].user == nil
+        && card("今日").0?.balance == "40.00" && card("近7天").1 == "仅余额")
     print("all sync tests passed")
   }
 }

@@ -384,6 +384,51 @@ import Foundation
         precondition(Stats.result(slot: s.slot, scope: "总计", period: "累计").0!.values[0] == "500")
       }
     }
+    fresh("只有 Token 总数：分项显示 —，旧文件照常读取") {
+      // 旧文件没有 user、tokens 两项
+      let oldSource = #"[{"id":1,"site":"A","base":"https://a.example","slot":1}]"#
+      let source = try! JSONDecoder().decode([KeySource].self, from: Data(oldSource.utf8))
+      precondition(source[0].user == nil)
+      let oldPeriods = #"{"at":1,"values":{"今日":[1,2,3,4,5]}}"#
+      let periods = try! JSONDecoder().decode(PeriodStats.self, from: Data(oldPeriods.utf8))
+      precondition(periods.tokens == nil && periods.values["今日"] == [1, 2, 3, 4, 5])
+      // 只有总数的读数合计后，总数保留，分项仍是 —
+      let only = Reading(at: 1, balance: "—", values: ["5", "300", "—", "—", "—", "0.5000"])
+      precondition(Aggregator.merge([only], count: 1).values == only.values)
+      // 时段：总数经过合计，到卡片上总数照常，分项是 —
+      Store.write([src(1, "A")], "Sources.json")
+      let at = Date().timeIntervalSince1970 * 1000
+      Store.write(
+        PeriodStats(at: at, values: ["近7天": [5, 0, 0, 0, 0.5]], tokens: ["近7天": 300]),
+        "DirectPeriods.json")
+      Aggregator.rebuild()
+      for scope in ["总计", "A"] {
+        let r = Stats.result(slot: 1, scope: scope, period: "近7天").0!
+        precondition(r.values == ["5", "300", "—", "—", "—", "0.5000"], "\(scope) \(r.values)")
+      }
+    }
+    fresh("合计里有 API 只提供总数：总数相加，分项不可知") {
+      Store.write([src(1, "A"), src(2, "B")], "Sources.json")
+      let at = Date().timeIntervalSince1970 * 1000
+      Store.write(PeriodStats(at: at, values: ["近7天": [7, 70, 7, 0, 0.7]]), "DirectPeriods.json")
+      Store.write(
+        PeriodStats(at: at, values: ["近7天": [5, 0, 0, 0, 0.5]], tokens: ["近7天": 300]),
+        "Direct2Periods.json")
+      Aggregator.rebuild()
+      let r = Stats.result(slot: 1, scope: "总计", period: "近7天").0!
+      precondition(r.values == ["12", "377", "—", "—", "—", "1.2000"], "\(r.values)")
+    }
+    fresh("账户模式的 API 独占一张卡片") {
+      let d = Direct.shared
+      Store.write([src(1, "A"), src(2, "B")], "Sources.json")
+      precondition(d.cannotAuthorize(1) != nil, "卡里有其他 API 时不能授权")
+      Store.write([src(1, "A"), src(2, "B", slot: 2)], "Sources.json")
+      precondition(d.cannotAuthorize(1) == nil && d.cannotAdd(slot: 1) == nil)
+      let account = KeySource(id: 1, site: "A", base: "https://a.example", user: 7)
+      Store.write([account, src(2, "B", slot: 2)], "Sources.json")
+      precondition(d.cannotAdd(slot: 1) != nil, "授权后不能再往这张卡添加")
+      precondition(d.cannotAdd(slot: 2) == nil)
+    }
     print("all data tests passed")
   }
 }

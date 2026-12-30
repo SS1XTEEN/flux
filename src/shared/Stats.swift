@@ -5,6 +5,9 @@ struct PeriodStats: Codable {
   var at: Double
   var values: [String: [Double]]
   var partial: [String]? = nil  // 仅卡片合计使用：哪些时段有 API 没数据、未计入
+  // 只有 Token 总数的时段（站点分不出输入、输出和缓存）：时段 → 总数。这些时段 values 里的 Token 三项不可用。
+  // 旧文件没有这一项，读出来是 nil
+  var tokens: [String: Double]? = nil
   var date: Date { Date(timeIntervalSince1970: at / 1000) }
 }
 
@@ -35,12 +38,15 @@ enum Stats {
   static func blank(_ balance: String, at: Double) -> Reading {
     Reading(at: at, balance: balance, values: Array(repeating: "—", count: 6))
   }
-  static func reading(_ v: [Double], balance: String, at: Double) -> Reading {
-    Reading(
+  // tokens 不为空表示只有总数：输入、输出、缓存分不出来，显示 —，不能全算成输入
+  static func reading(_ v: [Double], balance: String, at: Double, tokens: Double? = nil) -> Reading
+  {
+    let parts = tokens == nil
+    return Reading(
       at: at, balance: balance,
       values: [
-        intText(v[0]), intText(v[1] + v[2] + v[3]), intText(v[1]), intText(v[2]), intText(v[3]),
-        String(format: "%.4f", v[4]),
+        intText(v[0]), intText(tokens ?? v[1] + v[2] + v[3]), parts ? intText(v[1]) : "—",
+        parts ? intText(v[2]) : "—", parts ? intText(v[3]) : "—", String(format: "%.4f", v[4]),
       ])
   }
   // 从 API 返回的完整按天历史现算各时段聚合（[请求,输入,输出,缓存,消费]），
@@ -103,7 +109,7 @@ enum Stats {
         return (blank(liveBal, at: agg.at), "站点未提供")
       }
       return (
-        reading(a, balance: liveBal, at: agg.at),
+        reading(a, balance: liveBal, at: agg.at, tokens: agg.tokens?[period]),
         stamp(agg.date, partial: agg.partial?.contains(period))
       )
     }

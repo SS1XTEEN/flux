@@ -6,6 +6,7 @@ extension Direct: NSTextFieldDelegate, NSWindowDelegate {
   // 菜单里的入口加到第一张存在的卡片：卡片 1 可能已被删掉
   @objc func setup() { addKey(existing: nil, parent: nil, slot: Store.slots[0]) }
   func addKey(existing: Int?, parent: NSWindow?, slot: Int = 1) {
+    if existing == nil, let why = cannotAdd(slot: slot) { return notice("不能添加 API", why) }
     closeEntry()
     entryID = existing
     entrySlot = slot
@@ -120,10 +121,10 @@ extension Direct: NSTextFieldDelegate, NSWindowDelegate {
       s.append(KeySource(id: id, site: site, base: base, slot: entrySlot))
       Store.write(s, "Sources.json")
     }
-    Self.saveKey(id, key)
     f.stringValue = ""
     closeEntry()
-    restart(id)
+    // 重新输入的是普通密钥：同时退出账户模式
+    replaceKey(id, key, user: nil)
   }
   @objc func cancelEntry() { closeEntry() }
   @objc func pasteEntry() {
@@ -169,6 +170,59 @@ extension Direct: NSTextFieldDelegate, NSWindowDelegate {
       NotificationCenter.default.post(name: .fluxSettingsChanged, object: nil)
       for s in Store.sources(slot: slot) { self.restart(s.id) }
       Aggregator.rebuild()
+    }
+    if let parent {
+      alert.beginSheetModal(for: parent) { resp in if resp == .alertFirstButtonReturn { apply() } }
+    } else {
+      NSApp.activate(ignoringOtherApps: true)
+      if alert.runModal() == .alertFirstButtonReturn { apply() }
+    }
+  }
+  func notice(_ title: String, _ detail: String) {
+    let a = NSAlert()
+    a.messageText = title
+    a.informativeText = detail
+    NSApp.activate(ignoringOtherApps: true)
+    a.runModal()
+  }
+  // New API 一类站点：填系统访问令牌和用户 ID，看整个账户的余额和各时段用量
+  func authorize(_ id: Int, parent: NSWindow?) {
+    if let why = cannotAuthorize(id) { return notice("现在不能查看每日用量", why) }
+    guard let src = Store.sources.first(where: { $0.id == id }) else { return }
+    let alert = NSAlert()
+    alert.messageText = "查看每日用量"
+    alert.informativeText = """
+      填了以后，这张卡片能看到整个账户的余额，以及今日、昨日、近 7 天、本月的用量。\
+      注意：所有数字都会变成整个账户的，不只是这个密钥的。不填则一切照旧。
+
+      系统访问令牌的权限比普通密钥大，只存在这台 Mac 上，只会发给这个站。
+      在哪里拿：站点的「个人设置」里。令牌能选权限时，只勾查看资料和查看用量。
+      已经有令牌在别处用的，填同一个：有些版本重新生成会让旧的失效。
+
+      想退回：点「重新输入 API」，填回原来的 sk- 密钥。
+      """
+    let token = NSSecureTextField(frame: NSRect(x: 0, y: 30, width: 320, height: 24))
+    token.placeholderString = "系统访问令牌"
+    let uid = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+    uid.placeholderString = "用户 ID（数字）"
+    if let u = src.user { uid.stringValue = String(u) }
+    let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 54))
+    box.addSubview(token)
+    box.addSubview(uid)
+    alert.accessoryView = box
+    alert.addButton(withTitle: "保存")
+    alert.addButton(withTitle: "取消")
+    let apply = {
+      let t = token.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !t.isEmpty, !t.contains("\n"),
+        let u = Int(uid.stringValue.trimmingCharacters(in: .whitespaces)), u > 0
+      else {
+        // 放到下一轮主循环，等上一个 sheet 完全收起再弹
+        DispatchQueue.main.async { self.notice("没有保存", "请填写系统访问令牌，以及数字的用户 ID。") }
+        return
+      }
+      self.replaceKey(id, t, user: u)
+      NotificationCenter.default.post(name: .fluxSettingsChanged, object: nil)
     }
     if let parent {
       alert.beginSheetModal(for: parent) { resp in if resp == .alertFirstButtonReturn { apply() } }

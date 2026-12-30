@@ -201,11 +201,13 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
     return b
   }
-  // 调用方须先用 normalizeEndpoint 校验 root；这里仍不强制解包，坏地址只返回 nil。key 为 nil 时不带授权头（公开接口）
-  func request(_ root: String, _ path: String, _ key: String?) -> URLRequest? {
+  // 调用方须先用 normalizeEndpoint 校验 root；这里仍不强制解包，坏地址只返回 nil。
+  // key 为 nil 时不带授权头（公开接口）；user 是账户模式的用户 ID
+  func request(_ root: String, _ path: String, _ key: String?, user: Int? = nil) -> URLRequest? {
     guard let url = URL(string: root + path) else { return nil }
     var req = URLRequest(url: url, timeoutInterval: 20)
     if let key { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
+    if let user { req.setValue(String(user), forHTTPHeaderField: "New-Api-User") }
     req.setValue("Flux/\(Self.version) (macOS)", forHTTPHeaderField: "User-Agent")
     req.setValue("application/json", forHTTPHeaderField: "Accept")
     return req
@@ -230,6 +232,10 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       return
     }
     let root = Self.apiRoot(base)
+    if let user = src.user {
+      fetchAccount(id, gen: gen, token: key, user: user, root: root, session: session)
+      return
+    }
     // 之前识别出的站点类型：直接走对应的接口，不再先试 /v1/usage
     let mode = Self.readDiag(id)?.mode
     if mode == "balance" {
@@ -285,7 +291,7 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
           let o = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
           self.saveBalanceMode(id, o)
         {
-          self.finishBalance(id, session)
+          self.finishSync(id, session)
           return
         }
         if originalCode == 0 {
@@ -323,7 +329,7 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
       Diag(
         at: at / 1000, stage: "ok", http: 200, detail: detail, mode: mode, fields: fields))
   }
-  func finishBalance(_ id: Int, _ session: URLSession) {
+  func finishSync(_ id: Int, _ session: URLSession) {
     busy.remove(id)
     session.finishTasksAndInvalidate()
     next[id] = Date().addingTimeInterval(300)
@@ -391,20 +397,20 @@ final class Direct: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
             fields: v.balance == nil ? ["used"] : ["balance", "used"],
             detail: "同步成功（账单模式：该站仅提供这个密钥的余额与累计消费"
               + (v.balance == nil ? "；密钥不限额，余额显示 —" : "") + "）")
-          self.finishBalance(id, session)
+          self.finishSync(id, session)
         }
       }
     }
   }
-  // HTTP 200 但内容不是想要的：算失败，保留上次数据
-  func failParse(_ id: Int, _ detail: String, session: URLSession) {
+  // HTTP 200 但内容不是想要的：算失败，保留上次数据。stage 默认是「响应无法识别」，令牌被拒绝时用 auth
+  func failParse(_ id: Int, _ detail: String, stage: String = "parse", session: URLSession) {
     busy.remove(id)
     session.finishTasksAndInvalidate()
     next[id] = Date().addingTimeInterval(300)
     Self.writeDiag(
       id,
       Diag(
-        at: Date().timeIntervalSince1970, stage: "parse", http: 200, detail: detail, mode: nil,
+        at: Date().timeIntervalSince1970, stage: stage, http: 200, detail: detail, mode: nil,
         fields: nil))
     updateStatus()
   }

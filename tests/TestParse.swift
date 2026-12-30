@@ -136,6 +136,21 @@ import Foundation
     precondition(open?.value(forHTTPHeaderField: "Authorization") == nil)
     let closed = Direct.shared.request("https://a.example", "/x", "k")
     precondition(closed?.value(forHTTPHeaderField: "Authorization") == "Bearer k")
+    precondition(closed?.value(forHTTPHeaderField: "New-Api-User") == nil)
+    let account = Direct.shared.request("https://a.example", "/x", "tok", user: 7)
+    precondition(account?.value(forHTTPHeaderField: "New-Api-User") == "7")
+    // 17. 账户模式的用量行（按小时、按模型）按本地时区归到天，Token 只有总数
+    let midnight = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+    let rows: [[String: Any]] = [
+      ["created_at": midnight + 3600, "count": 2, "quota": 5000, "token_used": 100],
+      ["created_at": midnight + 7200, "count": 3, "quota": 10000, "token_used": 50],
+      ["created_at": midnight - 3600, "count": 1, "quota": 500_000, "token_used": 7],
+      ["count": 9],  // 没有时间的行忽略
+    ]
+    let daily = Direct.dailyRows(rows, perUnit: 500_000)
+    precondition(daily.map { $0.0 } == [Stats.day(-1), Stats.day(0)], "\(daily.map { $0.0 })")
+    precondition(daily[0].1 == [1, 7, 0, 0, 1], "\(daily[0].1)")
+    precondition(daily[1].1[0] == 5 && daily[1].1[1] == 150 && abs(daily[1].1[4] - 0.03) < 1e-9)
     print("all parse tests passed")
   }
 }

@@ -7,6 +7,8 @@ struct KeySource: Codable, Equatable {
   var site: String
   var base: String
   var slot = 1
+  // 有它就表示账户模式：Keys.json 里存的是系统访问令牌，用量是整个账户的。旧文件没有这一项
+  var user: Int? = nil
 }
 
 // 本机数据目录的读写
