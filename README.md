@@ -27,6 +27,17 @@
 - **不确定的数字会直说。** 太久没同步标「旧」，合计不完整标「部分」，站点没给的显示「—」，不会用 0 顶替。
 - **原生，而且很小。** 用 SwiftUI 写成，没有第三方依赖，安装包约 1 MB。
 
+<table>
+  <tr>
+    <td width="50%"><img src="assets/desktop-front.jpg" alt="桌面上的两张 Flux 卡片：主力站和备用站，彩色，显示今日消费、Token、余额和缓存命中率"></td>
+    <td width="50%"><img src="assets/desktop-behind.jpg" alt="其他窗口在最前时，同样两张卡片自动变淡成单色"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>桌面在最前</sub></td>
+    <td align="center"><sub>其他窗口在最前时，自动变淡</sub></td>
+  </tr>
+</table>
+
 ## 安装
 
 需要 macOS 14 或更新版本，Apple 芯片和 Intel 都支持。
@@ -57,6 +68,8 @@ New API 一类的站点，用 `sk-` 密钥查不到今日、昨日等分时数�
 - 建议这类站点每张卡片只放一个密钥。有的站返回的是整个账户的数字，多个密钥会重复相加。
 
 想看今日、昨日、近 7 天和本月的用量，可以在设置里点这个 API 的「查看每日用量…」，另外填「系统访问令牌」和用户 ID（可选，不填一切照旧）。这时所有数字都是整个账户的，这个 API 要独占一张卡片；站点只给 Token 总数，输入、输出和缓存显示「—」。
+
+New API 一类的站点还没在真实站点上验证过，遇到问题欢迎[提 issue](https://github.com/SS1XTEEN/flux/issues)。
 
 ## 隐私
 
