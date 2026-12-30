@@ -88,9 +88,11 @@ extension Direct {
   // Token 只有总数，暂放在「输入」位，由调用方在求出各时段后挪到 PeriodStats.tokens
   static func dailyRows(_ rows: [[String: Any]], perUnit: Double) -> [(String, [Double])] {
     var byDay = [String: [Double]]()
+    var dayOf = [Double: String]()  // 同一小时有每个模型的一行，日期只算一次：建日期格式化器很慢
     for r in rows {
       guard let t = num(r, "created_at") else { continue }
-      let day = Stats.dayText(Date(timeIntervalSince1970: t))
+      let day = dayOf[t] ?? Stats.dayText(Date(timeIntervalSince1970: t))
+      dayOf[t] = day
       var a = byDay[day] ?? [0, 0, 0, 0, 0]
       a[0] += num(r, "count") ?? 0
       a[1] += num(r, "token_used") ?? 0

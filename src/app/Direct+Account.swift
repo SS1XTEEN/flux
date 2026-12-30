@@ -34,8 +34,9 @@ extension Direct {
         then: then)
     }
     // 近 31 天按小时、按模型的用量。旧版一次最多查 30 天，所以每段不超过 15 天，分两次查再合并；
-    // 两段首尾相接：前一段到 mid 的前一秒，后一段从 mid 起。统计没开、接口不存在、任何一段失败，
-    // 都当作没有用量统计（nil），不拿 0 充数
+    // 两段首尾相接：前一段到 mid 的前一秒，后一段从 mid 起。
+    // 统计没开、接口不存在（404）等「这个站就是没有」的情况，当作没有用量统计（nil），不拿 0 充数；
+    // 临时故障（网络错误、429、5xx）不是没有：这次同步算失败，保留旧数据，不往下走
     func usage(enabled: Bool, _ done: @escaping ([[String: Any]]?) -> Void) {
       guard enabled else { return done(nil) }
       let cal = Calendar.current
@@ -43,7 +44,11 @@ extension Direct {
       let mid = cal.date(byAdding: .day, value: 15, to: from)!.timeIntervalSince1970
       func span(_ a: TimeInterval, _ b: TimeInterval, _ then: @escaping ([[String: Any]]?) -> Void)
       {
-        get("/api/data/self?start_timestamp=\(Int(a))&end_timestamp=\(Int(b))") { code, data, _ in
+        get("/api/data/self?start_timestamp=\(Int(a))&end_timestamp=\(Int(b))") {
+          code, data, error in
+          if code == 0 || code == 429 || code >= 500 {
+            return self.failFetch(id, code: code, data: data, error: error, session: session)
+          }
           let o = Self.object(data ?? Data())
           guard code == 200, o["success"] as? Bool == true else { return then(nil) }
           then(o["data"] as? [[String: Any]] ?? [])  // 查询成功但没有记录时可能给 null

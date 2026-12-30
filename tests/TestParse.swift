@@ -151,6 +151,12 @@ import Foundation
     precondition(daily.map { $0.0 } == [Stats.day(-1), Stats.day(0)], "\(daily.map { $0.0 })")
     precondition(daily[0].1 == [1, 7, 0, 0, 1], "\(daily[0].1)")
     precondition(daily[1].1[0] == 5 && daily[1].1[1] == 150 && abs(daily[1].1[4] - 0.03) < 1e-9)
+    // 同一小时有多个模型的行：每行都要累加，不能因为日期只算一次就丢掉或重复
+    let sameHour: [[String: Any]] = (0..<5).map {
+      ["created_at": midnight + 3600, "count": $0 + 1, "quota": 5000, "token_used": 10]
+    }
+    let merged = Direct.dailyRows(sameHour, perUnit: 500_000)
+    precondition(merged.count == 1 && merged[0].1[0] == 15 && merged[0].1[1] == 50, "\(merged)")
     print("all parse tests passed")
   }
 }

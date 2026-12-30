@@ -65,9 +65,13 @@ import Network
   }()
   // 账户模式：令牌 tok 加用户 ID 7 有效。余额 40 美元、已用 10 美元、累计请求 777；
   // 每个用量行是 1 次请求、5000 额度（0.01 美元）、100 Token。场景用路径前缀选：
-  // acct 正常，acct-old 令牌错误时返回 200 + success:false，acct-off 统计没开，acct-404 没有用量接口
+  // acct 正常，acct-old 令牌错误时返回 200 + success:false，acct-off 统计没开，acct-404 没有用量接口；
+  // 用量接口的临时故障：acct-500 返回 500，acct-429 返回 429，acct-net 直接断开连接，
+  // acct-late 第一段正常、第二段返回 500
   static func account(_ path: String, _ key: String, _ user: String) -> (Int, String, Double)? {
-    let scenes = ["acct", "acct-old", "acct-off", "acct-404"]
+    let scenes = [
+      "acct", "acct-old", "acct-off", "acct-404", "acct-500", "acct-429", "acct-net", "acct-late",
+    ]
     guard let scene = scenes.first(where: { path.hasPrefix("/\($0)/") }) else { return nil }
     let sub = String(path.dropFirst(scene.count + 1))
     if sub == "/api/status" {
@@ -87,6 +91,13 @@ import Network
       )
     }
     if sub.hasPrefix("/api/data/self"), scene != "acct-404", let (a, b) = span(sub) {
+      switch scene {
+      case "acct-500": return (500, "{}", 0)
+      case "acct-429": return (429, "{}", 0)
+      case "acct-net": return (0, "", 0)  // 状态码 0：不回复，直接断开
+      case "acct-late" where b >= hourlyRows.last!: return (500, "{}", 0)  // 第二段才出错
+      default: break
+      }
       let rows = hourlyRows.filter { $0 >= a && $0 <= b }.map {
         #"{"created_at":\#($0),"model_name":"m","count":1,"quota":5000,"token_used":100}"#
       }
@@ -145,6 +156,7 @@ import Network
           users.append(user)
         }
         let (code, body, delay) = answer(path, key, user)
+        guard code != 0 else { return c.cancel() }
         let reply =
           "HTTP/1.1 \(code) X\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
         queue.asyncAfter(deadline: .now() + delay) {
@@ -339,6 +351,24 @@ import Network
       "账户模式令牌错误（HTTP 200 加 success:false）：同样提示，旧数据保留",
       stage() == "auth" && sync.status.title == "A：密钥被拒绝" && card("今日").0?.balance == "40.00"
         && counts.allSatisfy { shows($0.0, $0.1) })
+    // 用量接口临时故障（5xx、429、网络错误）：不是「没有」，这次同步算失败，保留旧数据，如实报原因。
+    // 此时数据还是上面第一次同步的结果
+    let flaky: [(String, String, Int, String, Double)] = [
+      ("acct-500", "http", 500, "A：HTTP 500", 280), ("acct-late", "http", 500, "A：HTTP 500", 280),
+      ("acct-429", "http", 429, "A：HTTP 429", 1700), ("acct-net", "network", 0, "A：网络错误", 280),
+    ]
+    for (name, kind, http, title, backoff) in flaky {
+      account(name)
+      check(
+        "账户模式用量接口临时故障（\(name)）：同步失败，如实报原因，保留旧数据",
+        stage() == kind && Direct.readDiag(1)?.http == http && sync.status.title == title
+          && (sync.next[1] ?? .distantPast).timeIntervalSinceNow > backoff
+          && card("今日").0?.balance == "40.00" && counts.allSatisfy { shows($0.0, $0.1) }
+          && card("累计").0?.values[5] == "10.0000")
+    }
+    let dataCalls = { (name: String) in hits.filter { $0.contains("/\(name)/api/data/self") }.count
+    }
+    check("第一段就失败：不再查第二段；第二段失败：也算整次失败", dataCalls("acct-500") == 1 && dataCalls("acct-late") == 2)
     for name in ["acct-off", "acct-404"] {
       account(name)
       check(
